@@ -12,10 +12,22 @@
 
 @layer base {
   html {
+    color-scheme: dark;
     scroll-behavior: smooth;
     background-color: #000000;
     color: #ffffff;
     font-family: 'Open Sans', system-ui, sans-serif;
+  }
+
+  select {
+    color-scheme: dark;
+    background-color: #0a0a0a;
+    color: #ffffff;
+  }
+
+  select option {
+    background-color: #0a0a0a;
+    color: #ffffff;
   }
 
   body {

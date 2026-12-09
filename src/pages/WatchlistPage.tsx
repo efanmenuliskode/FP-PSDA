@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowRight, Bookmark, Download, Trash2 } from 'lucide-react';
 import { ShowCard } from '../components/catalog/ShowCard';
+import { EditorialSelect } from '../components/common/EditorialSelect';
 import { useCatalog } from '../context/CatalogContext';
 import { useWatchlist } from '../context/WatchlistContext';
 import type { Show, ShowType, SortField, SortOrder } from '../types/show';
@@ -159,28 +160,23 @@ export const WatchlistPage: React.FC = () => {
               </div>
 
               <div className="flex items-center gap-2">
-                <select
+                <EditorialSelect
                   value={sortBy}
-                  onChange={(e) => setSortBy(e.target.value as SortField)}
-                  className="border border-white/20 bg-[#0A0A0A] px-3 py-1.5 text-xs font-bold text-white focus:border-[#DF2531] focus:outline-none"
-                >
-                  <option value="release_year" className="bg-black">
-                    Sort: Release Year
-                  </option>
-                  <option value="title" className="bg-black">
-                    Sort: Title
-                  </option>
-                  <option value="date_added" className="bg-black">
-                    Sort: Date Added
-                  </option>
-                  <option value="duration_value" className="bg-black">
-                    Sort: Duration
-                  </option>
-                </select>
+                  options={[
+                    { value: 'release_year', label: 'Release Year' },
+                    { value: 'title', label: 'Title (A–Z)' },
+                    { value: 'date_added', label: 'Date Added' },
+                    { value: 'duration_value', label: 'Duration' },
+                  ]}
+                  onChange={(val) => setSortBy(val)}
+                  ariaLabel="Sort watchlist"
+                  prefix="Sort:"
+                  className="min-w-[172px]"
+                />
                 <button
                   type="button"
                   onClick={() => setSortOrder((o) => (o === 'asc' ? 'desc' : 'asc'))}
-                  className="border border-white/20 bg-[#0A0A0A] px-3 py-1.5 text-xs font-bold uppercase text-white hover:border-[#DF2531]"
+                  className="border border-white/20 bg-[#0A0A0A] px-3 py-1.5 text-xs font-bold uppercase text-white transition-colors hover:border-[#DF2531] hover:bg-[#DF2531]"
                 >
                   {sortOrder}
                 </button>

@@ -14,6 +14,7 @@ import {
 import { FilterPanel } from '../components/catalog/FilterPanel';
 import { ShowCard } from '../components/catalog/ShowCard';
 import { ShowTable } from '../components/catalog/ShowTable';
+import { EditorialSelect } from '../components/common/EditorialSelect';
 import { PosterImage } from '../components/common/PosterImage';
 import { useCatalog } from '../context/CatalogContext';
 import type { CatalogQuery, SearchScope, ShowType, SortField, SortOrder } from '../types/show';
@@ -217,18 +218,14 @@ export const CatalogPage: React.FC = () => {
             {/* Smart Search Bar with Scope & Trie Autocomplete */}
             <div className="relative w-full max-w-2xl">
               <div className="flex flex-col gap-2 sm:flex-row">
-                <select
+                <EditorialSelect
                   value={query.scope}
-                  onChange={(e) => updateQuery({ scope: e.target.value as SearchScope })}
-                  aria-label="Search field scope"
-                  className="border border-white/20 bg-black px-3 py-2.5 text-xs font-bold uppercase tracking-wider text-white focus:border-[#DF2531] focus:outline-none sm:w-36"
-                >
-                  {SCOPE_OPTIONS.map((opt) => (
-                    <option key={opt.value} value={opt.value}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
+                  options={SCOPE_OPTIONS}
+                  onChange={(val) => updateQuery({ scope: val })}
+                  ariaLabel="Search field scope"
+                  className="sm:w-36"
+                  buttonClassName="py-2.5 uppercase tracking-wider bg-black"
+                />
 
                 <div className="relative flex-1">
                   <Search className="pointer-events-none absolute left-3.5 top-3 h-4 w-4 text-white/45" />
@@ -364,26 +361,23 @@ export const CatalogPage: React.FC = () => {
 
               <div className="flex flex-wrap items-center gap-2">
                 {/* Sort Selector */}
-                <div className="flex items-center border border-white/20 bg-[#0A0A0A]">
-                  <select
+                <div className="flex items-stretch">
+                  <EditorialSelect
                     value={query.sortBy}
-                    onChange={(e) => updateQuery({ sortBy: e.target.value as SortField })}
-                    aria-label="Sort field"
-                    className="bg-transparent px-3 py-1.5 text-xs font-bold text-white focus:outline-none"
-                  >
-                    {SORT_OPTIONS.map((o) => (
-                      <option key={o.value} value={o.value} className="bg-black text-white">
-                        Sort: {o.label}
-                      </option>
-                    ))}
-                  </select>
+                    options={SORT_OPTIONS}
+                    onChange={(val) => updateQuery({ sortBy: val })}
+                    ariaLabel="Sort field"
+                    prefix="Sort:"
+                    className="min-w-[168px]"
+                    buttonClassName="h-full"
+                  />
                   <button
                     type="button"
                     onClick={() =>
                       updateQuery({ sortOrder: query.sortOrder === 'asc' ? 'desc' : 'asc' })
                     }
                     aria-label="Toggle sort direction"
-                    className="border-l border-white/15 px-2.5 py-1.5 text-white/80 hover:bg-[#DF2531] hover:text-white"
+                    className="border border-l-0 border-white/20 bg-[#0A0A0A] px-2.5 py-1.5 text-white/80 transition-colors hover:border-[#DF2531] hover:bg-[#DF2531] hover:text-white"
                     title={query.sortOrder === 'asc' ? 'Ascending' : 'Descending'}
                   >
                     {query.sortOrder === 'asc' ? (
@@ -395,22 +389,19 @@ export const CatalogPage: React.FC = () => {
                 </div>
 
                 {/* Page Size */}
-                <select
+                <EditorialSelect
                   value={pageSize}
-                  onChange={(e) => {
-                    setPageSize(Number(e.target.value));
+                  options={[
+                    { value: 24, label: '24 / page' },
+                    { value: 48, label: '48 / page' },
+                  ]}
+                  onChange={(val) => {
+                    setPageSize(val);
                     setPage(1);
                   }}
-                  aria-label="Items per page"
-                  className="border border-white/20 bg-[#0A0A0A] px-2.5 py-1.5 text-xs font-bold text-white focus:border-[#DF2531] focus:outline-none"
-                >
-                  <option value={24} className="bg-black">
-                    24 / page
-                  </option>
-                  <option value={48} className="bg-black">
-                    48 / page
-                  </option>
-                </select>
+                  ariaLabel="Items per page"
+                  className="min-w-[108px]"
+                />
 
                 {/* Grid / Table Toggle */}
                 <div className="inline-flex border border-white/20 bg-[#0A0A0A]">
