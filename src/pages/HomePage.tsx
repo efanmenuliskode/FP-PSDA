@@ -1,9 +1,96 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { ArrowRight, Bookmark, Film, Globe, Search, Sparkles, Tv } from 'lucide-react';
+import { sampleWithoutReplacement } from '../algorithms/sampling';
 import { PosterImage } from '../components/common/PosterImage';
 import { useCatalog } from '../context/CatalogContext';
 import { useWatchlist } from '../context/WatchlistContext';
+import type { CatalogEngine } from '../engine/catalogEngine';
+import type { CompactCardShow, Show } from '../types/show';
+
+type HomeCardItem = Show | CompactCardShow;
+
+interface HomeShowcaseSelection {
+  heroMosaic: HomeCardItem[];
+  curatedLatest: HomeCardItem[];
+  curatedGlobal: HomeCardItem[];
+  curatedClassics: HomeCardItem[];
+  pickedIds: string[];
+  previousIds: string[];
+}
+
+const RECENT_HOME_STORAGE_KEY = 'cineindex_recent_home_ids_v1';
+const MAX_RECENT_HOME_IDS = 45;
+
+function readRecentHomeIds(): string[] {
+  try {
+    const raw = window.localStorage.getItem(RECENT_HOME_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function persistRecentHomeIds(pickedIds: string[], previousIds: string[]): void {
+  try {
+    const merged: string[] = [];
+    const seen = new Set<string>();
+    for (const id of [...pickedIds, ...previousIds]) {
+      if (!seen.has(id)) {
+        seen.add(id);
+        merged.push(id);
+        if (merged.length >= MAX_RECENT_HOME_IDS) break;
+      }
+    }
+    window.localStorage.setItem(RECENT_HOME_STORAGE_KEY, JSON.stringify(merged));
+  } catch {
+    // Ignore storage quota or private-mode restrictions
+  }
+}
+
+function pickRandomHomeShowcase(engine: CatalogEngine): HomeShowcaseSelection {
+  const previousIds = readRecentHomeIds();
+  const exclude = new Set<string>(previousIds);
+
+  const heroMosaic = engine.sampleShowsWithPosters(6, { excludeIds: exclude });
+  heroMosaic.forEach((s) => exclude.add(s.show_id));
+
+  const curatedLatest = engine.sampleShowsWithPosters(3, {
+    predicate: (s) => s.release_year >= 2020,
+    excludeIds: exclude,
+  });
+  curatedLatest.forEach((s) => exclude.add(s.show_id));
+
+  const curatedGlobal = engine.sampleShowsWithPosters(3, {
+    predicate: (s) => s.genres.includes('International Movies') && s.countries.length > 0,
+    excludeIds: exclude,
+    distinctBy: (s) => s.countries[0],
+  });
+  curatedGlobal.forEach((s) => exclude.add(s.show_id));
+
+  const curatedClassics = engine.sampleShowsWithPosters(3, {
+    predicate: (s) => s.release_year > 0 && s.release_year <= 1995,
+    excludeIds: exclude,
+  });
+
+  const pickedIds = [
+    ...heroMosaic,
+    ...curatedLatest,
+    ...curatedGlobal,
+    ...curatedClassics,
+  ].map((s) => s.show_id);
+
+  return {
+    heroMosaic,
+    curatedLatest,
+    curatedGlobal,
+    curatedClassics,
+    pickedIds,
+    previousIds,
+  };
+}
 
 const QUICK_GENRES = [
   'International Movies',
@@ -21,13 +108,29 @@ const QUICK_GENRES = [
 ];
 
 export const HomePage: React.FC = () => {
-  const { summary, engine, openShow, openShowById } = useCatalog();
+  const { summary, engine, loadingCatalog, openShow, openShowById } = useCatalog();
   const { isSaved, toggle } = useWatchlist();
   const navigate = useNavigate();
 
   const [query, setQuery] = useState('');
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+
+  // Randomized Hero Mosaic (6) & Curated Archive (3x3) refreshed on every mount / reload / re-entry
+  const [showcase, setShowcase] = useState<HomeShowcaseSelection | null>(() =>
+    engine ? pickRandomHomeShowcase(engine) : null,
+  );
+
+  useEffect(() => {
+    if (!engine) return;
+    setShowcase((current) => current ?? pickRandomHomeShowcase(engine));
+  }, [engine]);
+
+  useEffect(() => {
+    if (showcase && showcase.pickedIds.length > 0) {
+      persistRecentHomeIds(showcase.pickedIds, showcase.previousIds);
+    }
+  }, [showcase]);
 
   // Real-time Trie Autocomplete O(L + k)
   const suggestions = useMemo(() => {
@@ -49,27 +152,41 @@ export const HomePage: React.FC = () => {
   const totals = summary?.totals;
   const featured = summary?.featured;
 
+  // Fallback to shuffled static summary picks only if full catalog failed to load
+  const fallbackShowcase = useMemo(() => {
+    if (showcase || loadingCatalog || !featured) return null;
+    return {
+      heroMosaic: sampleWithoutReplacement(featured.heroMosaic, 6),
+      curatedLatest: sampleWithoutReplacement(featured.curatedLatest, 3),
+      curatedGlobal: sampleWithoutReplacement(featured.curatedGlobal, 3),
+      curatedClassics: sampleWithoutReplacement(featured.curatedClassics, 3),
+    };
+  }, [showcase, loadingCatalog, featured]);
+
+  const activeHeroMosaic = showcase?.heroMosaic ?? fallbackShowcase?.heroMosaic ?? [];
+  const showHeroSkeletons = activeHeroMosaic.length === 0;
+
   const curatedCollections = [
     {
       index: '01',
       title: 'LATEST RELEASES',
       subtitle: '2020–2021 CINEMA',
       to: '/catalog?yearMin=2020&sortBy=release_year&sortOrder=desc',
-      posters: featured?.curatedLatest ?? [],
+      posters: showcase?.curatedLatest ?? fallbackShowcase?.curatedLatest ?? [],
     },
     {
       index: '02',
       title: 'GLOBAL CINEMA',
       subtitle: `${totals?.uniqueCountries ?? 122} COUNTRIES`,
       to: '/catalog?genre=International%20Movies',
-      posters: featured?.curatedGlobal ?? [],
+      posters: showcase?.curatedGlobal ?? fallbackShowcase?.curatedGlobal ?? [],
     },
     {
       index: '03',
       title: 'TIMELESS CLASSICS',
       subtitle: '1925–1995 ARCHIVE',
       to: '/catalog?yearMax=1995&sortBy=release_year&sortOrder=asc',
-      posters: featured?.curatedClassics ?? [],
+      posters: showcase?.curatedClassics ?? fallbackShowcase?.curatedClassics ?? [],
     },
   ];
 
@@ -78,21 +195,22 @@ export const HomePage: React.FC = () => {
       {/* =====================================================================
           01 // HERO SECTION — Crimson Red (#DF2531) Editorial Blocking (referen2.jpg)
       ====================================================================== */}
-      <section className="relative overflow-hidden bg-[#DF2531] text-black">
-        {/* Bold black geometric Swiss motif on right background */}
-        <svg
-          viewBox="0 0 600 600"
-          className="pointer-events-none absolute -right-24 -top-16 hidden h-[560px] w-[560px] text-black/15 lg:block"
-          aria-hidden="true"
-        >
-          <path
-            d="M 120 150 A 130 130 0 1 1 380 150 C 380 280 160 280 160 410 A 120 120 0 1 0 400 410"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="76"
-            strokeLinecap="butt"
-          />
-        </svg>
+      <section className="relative z-20 bg-[#DF2531] text-black">
+        {/* Bold black geometric Swiss motif clipped inside its own layer so autocomplete dropdown is never cut off */}
+        <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true">
+          <svg
+            viewBox="0 0 600 600"
+            className="absolute -right-24 -top-16 hidden h-[560px] w-[560px] text-black/15 lg:block"
+          >
+            <path
+              d="M 120 150 A 130 130 0 1 1 380 150 C 380 280 160 280 160 410 A 120 120 0 1 0 400 410"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="76"
+              strokeLinecap="butt"
+            />
+          </svg>
+        </div>
 
         <div className="relative mx-auto max-w-7xl px-4 pb-16 pt-10 sm:px-6 sm:pt-14 lg:px-8 lg:pb-20 lg:pt-16">
           <div className="grid grid-cols-1 items-center gap-12 lg:grid-cols-12">
@@ -150,12 +268,15 @@ export const HomePage: React.FC = () => {
 
                 {/* Live Trie Autocomplete Dropdown */}
                 {dropdownOpen && suggestions.length > 0 && (
-                  <div className="absolute left-0 right-0 top-full z-30 mt-2 overflow-hidden rounded-xl border border-[#DF2531]/65 bg-black text-white shadow-2xl">
+                  <div
+                    onMouseDown={(e) => e.preventDefault()}
+                    className="absolute left-0 right-0 top-full z-30 mt-2 overflow-hidden rounded-xl border border-[#DF2531]/65 bg-black text-white shadow-2xl"
+                  >
                     <div className="flex items-center justify-between border-b border-white/10 px-4 py-2 text-[10px] font-bold uppercase tracking-[0.16em] text-white/50">
                       <span>Instant Title Matches</span>
                       <span className="text-[#DF2531]">Trie Index</span>
                     </div>
-                    <ul className="divide-y divide-white/10">
+                    <ul className="max-h-[420px] divide-y divide-white/10 overflow-y-auto">
                       {suggestions.map((item) => (
                         <li key={item.show_id}>
                           <button
@@ -216,36 +337,47 @@ export const HomePage: React.FC = () => {
             {/* Right Editorial Poster Mosaic */}
             <div className="lg:col-span-5">
               <div className="grid grid-cols-3 gap-3 sm:gap-4">
-                {(featured?.heroMosaic ?? []).slice(0, 6).map((item, idx) => (
-                  <button
-                    key={item.show_id}
-                    type="button"
-                    onClick={() => openShowById(item.show_id)}
-                    className={`group relative overflow-hidden border-2 border-black bg-black text-left shadow-xl transition-transform duration-300 hover:-translate-y-1.5 ${
-                      idx % 3 === 1 ? 'translate-y-4' : ''
-                    }`}
-                  >
-                    <PosterImage
-                      posterPath={item.poster_path}
-                      title={item.title}
-                      showId={item.show_id}
-                      showIdNum={item.show_id_num}
-                      type={item.type}
-                      releaseYear={item.release_year}
-                      size="w342"
-                      retinaSize="w500"
-                      eager
-                    />
-                    <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/15 to-transparent opacity-0 transition-opacity duration-200 group-hover:opacity-100">
-                      <div className="absolute bottom-2 left-2 right-2">
-                        <p className="truncate text-[11px] font-bold text-white">{item.title}</p>
-                        <p className="text-[10px] font-semibold text-[#DF2531] tabular-nums">
-                          {item.release_year} • {item.rating}
-                        </p>
+                {showHeroSkeletons
+                  ? Array.from({ length: 6 }).map((_, idx) => (
+                      <div
+                        key={`hero-skel-${idx}`}
+                        className={`overflow-hidden border-2 border-black bg-black shadow-xl ${
+                          idx % 3 === 1 ? 'translate-y-4' : ''
+                        }`}
+                      >
+                        <div className="poster-skeleton aspect-[2/3] w-full" aria-hidden="true" />
                       </div>
-                    </div>
-                  </button>
-                ))}
+                    ))
+                  : activeHeroMosaic.slice(0, 6).map((item, idx) => (
+                      <button
+                        key={item.show_id}
+                        type="button"
+                        onClick={() => openShowById(item.show_id)}
+                        className={`group relative overflow-hidden border-2 border-black bg-black text-left shadow-xl transition-transform duration-300 hover:-translate-y-1.5 ${
+                          idx % 3 === 1 ? 'translate-y-4' : ''
+                        }`}
+                      >
+                        <PosterImage
+                          posterPath={item.poster_path}
+                          title={item.title}
+                          showId={item.show_id}
+                          showIdNum={item.show_id_num}
+                          type={item.type}
+                          releaseYear={item.release_year}
+                          size="w342"
+                          retinaSize="w500"
+                          eager
+                        />
+                        <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/15 to-transparent opacity-0 transition-opacity duration-200 group-hover:opacity-100">
+                          <div className="absolute bottom-2 left-2 right-2">
+                            <p className="truncate text-[11px] font-bold text-white">{item.title}</p>
+                            <p className="text-[10px] font-semibold text-[#DF2531] tabular-nums">
+                              {item.release_year} • {item.rating}
+                            </p>
+                          </div>
+                        </div>
+                      </button>
+                    ))}
               </div>
             </div>
           </div>
@@ -255,7 +387,7 @@ export const HomePage: React.FC = () => {
       {/* =====================================================================
           02 // CURATED ARCHIVE STRIP — Pure Black (#000000) 01 / 02 / 03 (referen2.jpg)
       ====================================================================== */}
-      <section className="bg-black py-16 sm:py-20">
+      <section className="relative z-10 bg-black py-16 sm:py-20">
         <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
           <div className="mb-8 flex items-center justify-between border-b border-white/15 pb-4">
             <span className="text-xs font-extrabold uppercase tracking-[0.2em] text-[#DF2531]">
@@ -280,22 +412,31 @@ export const HomePage: React.FC = () => {
                 {/* Triptych Poster Frame framed in Crimson Red */}
                 <div className="relative overflow-hidden bg-[#DF2531] p-3">
                   <div className="grid grid-cols-3 gap-2">
-                    {col.posters.map((p) => (
-                      <div
-                        key={p.show_id}
-                        className="overflow-hidden border border-black bg-black shadow-md transition-transform duration-300 group-hover:scale-[1.03]"
-                      >
-                        <PosterImage
-                          posterPath={p.poster_path}
-                          title={p.title}
-                          showId={p.show_id}
-                          showIdNum={p.show_id_num}
-                          type={p.type}
-                          releaseYear={p.release_year}
-                          size="w342"
-                        />
-                      </div>
-                    ))}
+                    {col.posters.length === 0
+                      ? Array.from({ length: 3 }).map((_, skIdx) => (
+                          <div
+                            key={`${col.index}-skel-${skIdx}`}
+                            className="overflow-hidden border border-black bg-black shadow-md"
+                          >
+                            <div className="poster-skeleton aspect-[2/3] w-full" aria-hidden="true" />
+                          </div>
+                        ))
+                      : col.posters.map((p) => (
+                          <div
+                            key={p.show_id}
+                            className="overflow-hidden border border-black bg-black shadow-md transition-transform duration-300 group-hover:scale-[1.03]"
+                          >
+                            <PosterImage
+                              posterPath={p.poster_path}
+                              title={p.title}
+                              showId={p.show_id}
+                              showIdNum={p.show_id_num}
+                              type={p.type}
+                              releaseYear={p.release_year}
+                              size="w342"
+                            />
+                          </div>
+                        ))}
                   </div>
                 </div>
 

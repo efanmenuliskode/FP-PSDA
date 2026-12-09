@@ -7,6 +7,7 @@ import type {
   ShowsPayload,
   ShowType,
 } from '../types/show';
+import { sampleWithoutReplacement } from '../algorithms/sampling';
 import {
   binarySearchExact,
   binarySearchRange,
@@ -25,6 +26,44 @@ function splitClean(raw: string): string[] {
     .split(',')
     .map((s) => s.trim())
     .filter((s) => s.length > 0 && s !== 'Unknown');
+}
+
+function isWordBoundaryChar(ch: string): boolean {
+  return !/[a-z0-9]/i.test(ch);
+}
+
+/**
+ * Compute title relevance tier for 'all' scope search (lower = higher priority):
+ * 0 = exact title match
+ * 1 = title starts with query (prefix match)
+ * 2 = title contains query at a word boundary
+ * 3 = title contains query as an interior substring
+ * null = no title match
+ */
+function getTitleMatchTier(title: string, lowerTerm: string, lps: Int32Array): number | null {
+  const lowerTitle = title.toLowerCase();
+  if (lowerTitle === lowerTerm) return 0;
+  if (lowerTitle.startsWith(lowerTerm)) return 1;
+
+  const spans = kmpSearchAll(lowerTitle, lowerTerm, false, lps);
+  if (spans.length === 0) return null;
+
+  for (let i = 0; i < spans.length; i++) {
+    const start = spans[i].start;
+    if (start === 0 || isWordBoundaryChar(lowerTitle[start - 1])) {
+      return 2;
+    }
+  }
+  return 3;
+}
+
+export interface SampleShowsOptions {
+  predicate?: (show: Show) => boolean;
+  excludeIds?: ReadonlySet<string>;
+  distinctBy?: (show: Show) => string;
+  /** When true, if excluding recent IDs leaves fewer than `count` items, top up from excluded items */
+  fallbackToExcluded?: boolean;
+  rng?: () => number;
 }
 
 export function hydrateShows(payload: ShowsPayload): Show[] {
@@ -59,6 +98,7 @@ export function hydrateShows(payload: ShowsPayload): Show[] {
 
 export class CatalogEngine {
   readonly allShows: Show[];
+  readonly showsWithPosters: Show[];
   readonly byShowIdNumSorted: Show[];
   readonly byReleaseYearSorted: Show[];
   readonly byTitleSorted: Show[];
@@ -78,6 +118,7 @@ export class CatalogEngine {
     // Sort canonical array by show_id_num via Counting Sort O(n + k)
     this.byShowIdNumSorted = countingSort(shows, (s) => s.show_id_num, 'asc');
     this.allShows = this.byShowIdNumSorted;
+    this.showsWithPosters = linearSearchAll(this.allShows, (s) => s.poster_path.startsWith('/'));
 
     // Pre-sort by release_year via Counting Sort O(n + k) for Binary Search range queries
     this.byReleaseYearSorted = countingSort(this.allShows, (s) => s.release_year, 'asc');
@@ -149,6 +190,44 @@ export class CatalogEngine {
   /** Sort a subset (e.g., Watchlist) using Quick Sort (Median-of-Three) */
   sortWatchlist(items: readonly Show[], field: CatalogQuery['sortBy'], order: CatalogQuery['sortOrder']): Show[] {
     return quickSort(items, createShowComparator(field, order));
+  }
+
+  /**
+   * Unbiased random sampling from shows with valid TMDB posters via Fisher-Yates Partial Shuffle.
+   * Supports subset filtering, session/page exclusion sets, and distinct-key preference.
+   */
+  sampleShowsWithPosters(count: number, options: SampleShowsOptions = {}): Show[] {
+    if (count <= 0) return [];
+    const {
+      predicate,
+      excludeIds,
+      distinctBy,
+      fallbackToExcluded = true,
+      rng,
+    } = options;
+
+    const basePool = predicate ? linearSearchAll(this.showsWithPosters, predicate) : this.showsWithPosters;
+    if (basePool.length === 0) return [];
+
+    const primary = sampleWithoutReplacement(basePool, count, {
+      exclude: excludeIds && excludeIds.size > 0 ? (s) => excludeIds.has(s.show_id) : undefined,
+      distinctBy,
+      rng,
+    });
+
+    if (primary.length >= count || !fallbackToExcluded || !excludeIds || excludeIds.size === 0) {
+      return primary;
+    }
+
+    // If recent history excluded almost the whole filtered subset, top up cleanly without duplicates
+    const alreadyPicked = new Set(primary.map((s) => s.show_id));
+    const needed = count - primary.length;
+    const extras = sampleWithoutReplacement(basePool, needed, {
+      exclude: (s) => alreadyPicked.has(s.show_id),
+      distinctBy,
+      rng,
+    });
+    return [...primary, ...extras];
   }
 
   /**
@@ -230,6 +309,7 @@ export class CatalogEngine {
 
     // Step 4: Text search according to scope (Hash / Binary / Trie / InvertedIndex / KMP / Linear)
     const term = q.q.trim();
+    let relevanceTiers: Map<string, number> | null = null;
     if (term.length > 0) {
       const lowerTerm = term.toLowerCase();
 
@@ -266,26 +346,37 @@ export class CatalogEngine {
         }
         candidates = matched;
       } else {
-        // Scope 'all': KMP on title & description + fast substring checks across metadata
+        // Scope 'all': KMP on title & description + metadata checks with Title-first relevance tiers
         const lps = buildKmpLps(lowerTerm);
         const matched: Show[] = [];
+        relevanceTiers = new Map<string, number>();
+
         for (let i = 0; i < candidates.length; i++) {
           const s = candidates[i];
-          if (
-            s.show_id.toLowerCase() === lowerTerm ||
-            kmpContains(s.title, lowerTerm, true, lps) ||
+          const exactIdMatch = s.show_id.toLowerCase() === lowerTerm;
+          const titleTier = getTitleMatchTier(s.title, lowerTerm, lps);
+          const metadataMatch =
             s.director.toLowerCase().includes(lowerTerm) ||
             s.cast.toLowerCase().includes(lowerTerm) ||
             s.country.toLowerCase().includes(lowerTerm) ||
-            s.listed_in.toLowerCase().includes(lowerTerm)
-          ) {
+            s.listed_in.toLowerCase().includes(lowerTerm);
+          const descSpans = kmpSearchAll(s.description, lowerTerm, true, lps);
+
+          let tier: number | null = null;
+          if (exactIdMatch) {
+            tier = 0;
+          } else if (titleTier !== null) {
+            tier = titleTier;
+          } else if (metadataMatch) {
+            tier = 4;
+          } else if (descSpans.length > 0) {
+            tier = 5;
+          }
+
+          if (tier !== null) {
             matched.push(s);
-            const descSpans = kmpSearchAll(s.description, lowerTerm, true, lps);
-            if (descSpans.length > 0) descriptionHighlights.set(s.show_id, descSpans);
-          } else {
-            const descSpans = kmpSearchAll(s.description, lowerTerm, true, lps);
+            relevanceTiers.set(s.show_id, tier);
             if (descSpans.length > 0) {
-              matched.push(s);
               descriptionHighlights.set(s.show_id, descSpans);
             }
           }
@@ -302,6 +393,12 @@ export class CatalogEngine {
       sorted = countingSort(candidates, (s) => s.show_id_num, q.sortOrder);
     } else {
       sorted = mergeSort(candidates, createShowComparator(q.sortBy, q.sortOrder));
+    }
+
+    // Step 5b: Preserve Title-first relevance buckets for 'all' scope via Stable Counting Sort O(n + k)
+    if (relevanceTiers !== null && sorted.length > 1) {
+      const tiers = relevanceTiers;
+      sorted = countingSort(sorted, (s) => tiers.get(s.show_id) ?? 5, 'asc');
     }
 
     return {

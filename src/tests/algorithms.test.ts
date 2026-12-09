@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { sampleWithoutReplacement } from '../algorithms/sampling';
 import {
   binarySearchExact,
   binarySearchRange,
@@ -193,6 +194,80 @@ describe('PSDA Searching Algorithms & Data Structures (from scratch)', () => {
       expect(item.duration_value).toBeGreaterThanOrEqual(60);
       expect(item.duration_value).toBeLessThanOrEqual(180);
       expect(res.descriptionHighlights.get(item.show_id)?.length).toBeGreaterThan(0);
+    }
+  });
+
+  it('Fisher-Yates partial shuffle samples unique valid-poster shows without repeating excluded IDs', () => {
+    const source = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+    const snapshot = source.slice();
+    const picked = sampleWithoutReplacement(source, 5, { exclude: (x) => x <= 3 });
+
+    expect(source).toEqual(snapshot); // Source never mutated
+    expect(picked).toHaveLength(5);
+    expect(new Set(picked).size).toBe(5);
+    expect(picked.every((x) => x > 3)).toBe(true);
+
+    const firstBatch = engine.sampleShowsWithPosters(6);
+    expect(firstBatch).toHaveLength(6);
+    expect(new Set(firstBatch.map((s) => s.show_id)).size).toBe(6);
+    expect(firstBatch.every((s) => s.poster_path.startsWith('/'))).toBe(true);
+
+    const excludeFirst = new Set(firstBatch.map((s) => s.show_id));
+    const secondBatch = engine.sampleShowsWithPosters(6, { excludeIds: excludeFirst });
+    expect(secondBatch).toHaveLength(6);
+    expect(secondBatch.every((s) => !excludeFirst.has(s.show_id))).toBe(true);
+
+    const globalDistinct = engine.sampleShowsWithPosters(3, {
+      predicate: (s) => s.genres.includes('International Movies') && s.countries.length > 0,
+      distinctBy: (s) => s.countries[0],
+    });
+    expect(globalDistinct).toHaveLength(3);
+    expect(new Set(globalDistinct.map((s) => s.countries[0])).size).toBe(3);
+  });
+
+  it('CatalogEngine prioritizes title matches before actor/director/synopsis in All Fields search', () => {
+    const res = engine.query({
+      q: 'grass',
+      scope: 'all',
+      type: 'All',
+      genres: [],
+      genreMode: 'or',
+      countries: [],
+      ratings: [],
+      director: '',
+      cast: '',
+      yearMin: 1925,
+      yearMax: 2021,
+      durationMin: null,
+      durationMax: null,
+      sortBy: 'show_id_num',
+      sortOrder: 'asc',
+    });
+
+    expect(res.total).toBeGreaterThan(2);
+
+    const titles = res.items.map((s) => s.title);
+    const grassIsGreenerIdx = titles.indexOf('Grass Is Greener');
+    const inTheTallGrassIdx = titles.indexOf('In the Tall Grass');
+    const greenZoneIdx = titles.indexOf('Green Zone');
+
+    expect(grassIsGreenerIdx).toBeGreaterThanOrEqual(0);
+    expect(inTheTallGrassIdx).toBeGreaterThanOrEqual(0);
+    expect(greenZoneIdx).toBeGreaterThanOrEqual(0);
+
+    // Prefix title match comes first, word-boundary title match before director/cast/synopsis matches
+    expect(grassIsGreenerIdx).toBeLessThan(inTheTallGrassIdx);
+    expect(inTheTallGrassIdx).toBeLessThan(greenZoneIdx);
+
+    // Every title match strictly precedes every non-title match
+    let seenNonTitle = false;
+    for (const item of res.items) {
+      const hasTitleMatch = item.title.toLowerCase().includes('grass');
+      if (!hasTitleMatch) {
+        seenNonTitle = true;
+      } else {
+        expect(seenNonTitle).toBe(false);
+      }
     }
   });
 });

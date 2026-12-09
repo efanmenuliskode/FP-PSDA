@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { getPosterSrcSet, getPosterUrl, type TmdbPosterSize } from '../../utils/poster';
 
 interface PosterImageProps {
@@ -132,9 +132,19 @@ export const PosterImage: React.FC<PosterImageProps> = ({
 }) => {
   const [errored, setErrored] = useState(false);
   const [loaded, setLoaded] = useState(false);
+  const imgRef = useRef<HTMLImageElement>(null);
 
   const src = getPosterUrl(posterPath, size);
   const srcSet = retinaSize ? getPosterSrcSet(posterPath, size, retinaSize) : undefined;
+
+  useEffect(() => {
+    setErrored(false);
+    if (imgRef.current && imgRef.current.complete && imgRef.current.naturalWidth > 0) {
+      setLoaded(true);
+    } else {
+      setLoaded(false);
+    }
+  }, [src]);
 
   if (!src || errored) {
     return (
@@ -155,6 +165,7 @@ export const PosterImage: React.FC<PosterImageProps> = ({
     <div className={`relative aspect-[2/3] w-full overflow-hidden bg-[#0D0D0D] ${className}`}>
       {!loaded && <div className="poster-skeleton absolute inset-0" aria-hidden="true" />}
       <img
+        ref={imgRef}
         src={src}
         srcSet={srcSet}
         alt={`${title} poster`}
