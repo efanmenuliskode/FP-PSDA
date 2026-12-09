@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="CINEINDEX logo">
+  <rect width="64" height="64" rx="12" fill="#DF2531" />
+  <path
+    d="M37 15H15C12.24 15 10 17.24 10 20V44C10 46.76 12.24 49 15 49H37V41H18V23H37V15Z"
+    fill="#FFFFFF"
+  />
+  <rect x="45" y="15" width="9" height="34" rx="1.5" fill="#FFFFFF" />
+</svg>
